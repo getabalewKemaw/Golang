@@ -118,6 +118,7 @@ d:\golang\
 * **Cache-Aside Pattern (`pkg/cache/cache.go`):** `GetAllTasks` checks Redis first; upon cache misses, it queries PostgreSQL and populates Redis with a 5-minute TTL.
 * **Write-Through Invalidation:** Task creation, update, and deletion immediately invalidate the user's cached task list in Redis.
 * **Resilient Fallback:** If Redis is offline or unreachable on startup, the application seamlessly falls back to an in-memory `NoOpCache` with zero downtime.
+* **Memory Bounds & Eviction Policy:** Configured `--maxmemory 256mb` and `--maxmemory-policy allkeys-lru` to safeguard against host RAM exhaustion (Linux OOM killer) while preventing Redis default `noeviction` write rejection errors.
 
 ### Full-Stack Observability (Prometheus & Grafana)
 * **Custom Prometheus Metrics (`pkg/telemetry/metrics.go`):**
@@ -156,6 +157,8 @@ The application loads environment variables from `.env` using `godotenv` with se
 | `REDIS_HOST` | Redis host address | `127.0.0.1` (or `redis` in Docker) |
 | `REDIS_PORT` | Redis port | `6379` |
 | `REDIS_PASSWORD` | Redis password | `""` |
+| `REDIS_MAXMEMORY` | Maximum memory limit before eviction begins | `256mb` |
+| `REDIS_MAXMEMORY_POLICY` | Eviction strategy when maxmemory is reached | `allkeys-lru` |
 | `JWT_ACCESS_SECRET` | Secret used to sign short-lived access tokens | `your_access_secret` |
 | `JWT_REFRESH_SECRET` | Secret used to sign long-lived refresh tokens | `your_refresh_secret` |
 

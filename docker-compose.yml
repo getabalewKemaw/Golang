@@ -11,9 +11,9 @@ services:
     command: >
       sh -c '
         if [ -n "$${REDIS_PASSWORD}" ]; then
-          redis-server --requirepass "$${REDIS_PASSWORD}" --appendonly yes
+          redis-server --requirepass "$${REDIS_PASSWORD}" --maxmemory ${REDIS_MAXMEMORY:-256mb} --maxmemory-policy ${REDIS_MAXMEMORY_POLICY:-allkeys-lru} --appendonly yes
         else
-          redis-server --appendonly yes
+          redis-server --maxmemory ${REDIS_MAXMEMORY:-256mb} --maxmemory-policy ${REDIS_MAXMEMORY_POLICY:-allkeys-lru} --appendonly yes
         fi
       '
     healthcheck:
