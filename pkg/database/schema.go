@@ -24,9 +24,17 @@ func CreateTables(databasePool *sql.DB) error {
 		title VARCHAR(255) NOT NULL,
 		description TEXT,
 		status VARCHAR(50) NOT NULL DEFAULT 'pending',
+		priority VARCHAR(20) NOT NULL DEFAULT 'medium',
 		version INT NOT NULL DEFAULT 1,
 		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 		updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+	);
+
+	CREATE TABLE IF NOT EXISTS subtasks (
+		id BIGSERIAL PRIMARY KEY,
+		task_id BIGINT REFERENCES tasks(id) ON DELETE CASCADE,
+		title VARCHAR(255) NOT NULL,
+		is_done BOOLEAN NOT NULL DEFAULT FALSE
 	);
 
 	CREATE TABLE IF NOT EXISTS revoked_tokens (
@@ -51,6 +59,13 @@ func CreateTables(databasePool *sql.DB) error {
 			WHERE table_name='tasks' AND column_name='version'
 		) THEN
 			ALTER TABLE tasks ADD COLUMN version INT NOT NULL DEFAULT 1;
+		END IF;
+
+		IF NOT EXISTS (
+			SELECT 1 FROM information_schema.columns 
+			WHERE table_name='tasks' AND column_name='priority'
+		) THEN
+			ALTER TABLE tasks ADD COLUMN priority VARCHAR(20) NOT NULL DEFAULT 'medium';
 		END IF;
 	END $$;`
 
