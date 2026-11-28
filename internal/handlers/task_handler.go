@@ -2,12 +2,14 @@ package handlers
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
 
 	"task-manager/internal/apperrors"
 	"task-manager/internal/dto"
+	"task-manager/internal/events"
 	"task-manager/internal/middleware"
 	"task-manager/internal/models"
 	"task-manager/internal/services"
@@ -15,14 +17,16 @@ import (
 )
 
 type TaskHandler struct {
-	taskService services.TaskService
-	eventPool   *workers.TaskEventWorkerPool
+	taskService    services.TaskService
+	eventPool      *workers.TaskEventWorkerPool
+	eventPublisher events.TaskCreatedPublisher
 }
 
-func NewTaskHandler(taskService services.TaskService, eventPool *workers.TaskEventWorkerPool) *TaskHandler {
+func NewTaskHandler(taskService services.TaskService, eventPool *workers.TaskEventWorkerPool, eventPublisher events.TaskCreatedPublisher) *TaskHandler {
 	return &TaskHandler{
-		taskService: taskService,
-		eventPool:   eventPool,
+		taskService:    taskService,
+		eventPool:      eventPool,
+		eventPublisher: eventPublisher,
 	}
 }
 
@@ -58,6 +62,16 @@ func (handler *TaskHandler) CreateTask(responseWriter http.ResponseWriter, reque
 			EventType: workers.TaskEventCreated,
 			Timestamp: time.Now(),
 		})
+	}
+	if handler.eventPublisher != nil {
+		envelope := events.NewTaskCreated(createdTask)
+		if publishErr := handler.eventPublisher.PublishTaskCreated(request.Context(), envelope, createdTask.ID); publishErr != nil {
+			// The task is already committed to PostgreSQL. Level 1 intentionally
+			// exposes the dual-write gap; the outbox is introduced in a later level.
+			slog.Error("task saved but Kafka event publish failed", "task_id", createdTask.ID, "event_id", envelope.EventID, "error", publishErr)
+		} else {
+			slog.Info("task-created Kafka event published", "task_id", createdTask.ID, "event_id", envelope.EventID)
+		}
 	}
 
 	writeJSON(responseWriter, http.StatusCreated, createdTask)

@@ -1,4 +1,36 @@
 services:
+  # Local Kafka broker in KRaft mode (no ZooKeeper).
+  kafka:
+    profiles: ["kafka"]
+    image: apache/kafka:4.4.0
+    container_name: task_manager_kafka
+    restart: unless-stopped
+    ports:
+      # Host applications use localhost:9094; containers use kafka:9092.
+      - "9094:9094"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,HOST://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,HOST://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
   # Redis in-memory cache and token blacklist
   redis:
     image: redis:7.2-alpine
@@ -67,6 +99,9 @@ services:
       REDIS_HOST: redis
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TASK_EVENTS_TOPIC: ${KAFKA_TASK_EVENTS_TOPIC:-task-events}
+      KAFKA_TASK_EVENTS_GROUP_ID: ${KAFKA_TASK_EVENTS_GROUP_ID:-task-event-printer}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
 
@@ -107,6 +142,7 @@ services:
       - prometheus
 
 volumes:
+  kafka_data:
   redis_data:
   postgres_data:
   prometheus_data:

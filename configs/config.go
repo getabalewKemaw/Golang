@@ -27,6 +27,12 @@ type RedisConfig struct {
 	Password string
 }
 
+type KafkaConfig struct {
+	BootstrapServers string
+	TaskEventsTopic  string
+	ConsumerGroupID  string
+}
+
 func (redisConfig RedisConfig) Address() string {
 	return fmt.Sprintf("%s:%s", redisConfig.Host, redisConfig.Port)
 }
@@ -36,6 +42,7 @@ type Config struct {
 	AppEnv           string
 	DB               DBConfig
 	Redis            RedisConfig
+	Kafka             KafkaConfig
 	JWTAccessSecret  string
 	JWTRefreshSecret string
 }
@@ -57,6 +64,12 @@ func Load() *Config {
 		Password: getEnv("REDIS_PASSWORD", ""),
 	}
 
+	kafkaConfig := KafkaConfig{
+		BootstrapServers: getEnv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9094"),
+		TaskEventsTopic:  getEnv("KAFKA_TASK_EVENTS_TOPIC", "task-events"),
+		ConsumerGroupID:  getEnv("KAFKA_TASK_EVENTS_GROUP_ID", "task-event-printer"),
+	}
+
 	defaultSecret := getEnv("JWT_SECRET", "default_insecure_jwt_secret_change_me")
 
 	return &Config{
@@ -64,6 +77,7 @@ func Load() *Config {
 		AppEnv:           getEnv("APP_ENV", "development"),
 		DB:               dbConfig,
 		Redis:            redisConfig,
+		Kafka:             kafkaConfig,
 		JWTAccessSecret:  getEnv("JWT_ACCESS_SECRET", defaultSecret+"_access"),
 		JWTRefreshSecret: getEnv("JWT_REFRESH_SECRET", defaultSecret+"_refresh"),
 	}

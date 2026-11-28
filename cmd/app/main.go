@@ -22,6 +22,7 @@ import (
 	"task-manager/internal/workers"
 	"task-manager/pkg/cache"
 	"task-manager/pkg/database"
+	"task-manager/pkg/kafka"
 	"task-manager/pkg/telemetry"
 )
 
@@ -91,11 +92,25 @@ func main() {
 	taskEventPool.Start(context.Background())
 	defer taskEventPool.Stop()
 
+	// Kafka is optional during this learning level: client construction does
+	// not require a running broker, and task persistence still works if publish
+	// fails. The failure is logged so the dual-write gap is visible.
+	taskEventProducer, err := kafka.NewProducer(appConfig.Kafka.BootstrapServers, appConfig.Kafka.TaskEventsTopic)
+	if err != nil {
+		slog.Error("Kafka task event producer could not be initialized", slog.Any("error", err))
+	} else {
+		defer taskEventProducer.Close()
+		slog.Info("Kafka task event producer configured",
+			slog.String("bootstrap_servers", appConfig.Kafka.BootstrapServers),
+			slog.String("topic", appConfig.Kafka.TaskEventsTopic),
+		)
+	}
+
 	// 2. Periodic cleanup stops immediately when OS shutdown signal arrives
 	tokenCleanupWorker := workers.NewTokenCleanupWorker(tokenRepository, 1*time.Hour)
 	tokenCleanupWorker.Start(signalContext)
 
-	taskHandler := handlers.NewTaskHandler(taskService, taskEventPool)
+	taskHandler := handlers.NewTaskHandler(taskService, taskEventPool, taskEventProducer)
 
 	router := routes.SetupRouter(
 		taskHandler,

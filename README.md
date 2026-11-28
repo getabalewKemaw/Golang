@@ -231,3 +231,15 @@ go test -v -race ./...
 # 3. Start API server
 go run cmd/app/main.go
 ```
+
+---
+
+## Kafka Practical Learning
+
+Kafka is available as an opt-in local Compose profile. Follow the guided labs in order:
+
+- [Level 0 — Local broker, KRaft, listeners, and topics](docs/kafka-labs/LEVEL_0.md)
+- [Level 1 — Task event producer and consumer](docs/kafka-labs/LEVEL_1.md)
+- [Full Go + Kafka learning plan](docs/KAFKA_GO_PRACTICE_PLAN.md)
+
+Start the broker with `docker compose --profile kafka up -d kafka`. The API remains independent of Kafka startup; Kafka publish failures for task-created events are logged for the dual-write exercise.
