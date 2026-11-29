@@ -13,17 +13,27 @@ import (
 )
 
 type Consumer struct {
-	client          *kgo.Client
-	instanceID      string
-	processingDelay time.Duration
+	client             *kgo.Client
+	instanceID         string
+	processingDelay    time.Duration
+	handleEvent        EventHandler
+	afterCommit        func(context.Context, events.Envelope) error
+	commitBeforeHandle bool
 }
 
+// EventHandler performs the application work for a decoded record. Raw bytes
+// are provided so the handler can store the exact consumed event payload.
+type EventHandler func(context.Context, events.Envelope, []byte) error
+
 type ConsumerSettings struct {
-	BootstrapServers string
-	Topic            string
-	GroupID          string
-	InstanceID       string
-	ProcessingDelay  time.Duration
+	BootstrapServers   string
+	Topic              string
+	GroupID            string
+	InstanceID         string
+	ProcessingDelay    time.Duration
+	HandleEvent        EventHandler
+	AfterCommit        func(context.Context, events.Envelope) error
+	CommitBeforeHandle bool
 }
 
 func NewConsumer(bootstrapServers, topic, groupID string) (*Consumer, error) {
@@ -60,7 +70,14 @@ func NewConsumerWithSettings(settings ConsumerSettings) (*Consumer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka consumer: %w", err)
 	}
-	return &Consumer{client: client, instanceID: settings.InstanceID, processingDelay: settings.ProcessingDelay}, nil
+	return &Consumer{
+		client:             client,
+		instanceID:         settings.InstanceID,
+		processingDelay:    settings.ProcessingDelay,
+		handleEvent:        settings.HandleEvent,
+		afterCommit:        settings.AfterCommit,
+		commitBeforeHandle: settings.CommitBeforeHandle,
+	}, nil
 }
 
 // Run polls, handles, and commits each valid event before polling again.
@@ -78,6 +95,25 @@ func (consumer *Consumer) Run(ctx context.Context) error {
 			if err != nil {
 				return fmt.Errorf("decode Kafka event at %s[%d] offset %d: %w", record.Topic, record.Partition, record.Offset, err)
 			}
+			commitRecord := func() error {
+				commitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if commitErr := consumer.client.CommitRecords(commitCtx, record); commitErr != nil {
+					return fmt.Errorf("commit Kafka event at %s[%d] offset %d: %w", record.Topic, record.Partition, record.Offset, commitErr)
+				}
+				slog.Info("Kafka event offset committed", "topic", record.Topic, "partition", record.Partition, "offset", record.Offset)
+				if consumer.afterCommit != nil {
+					if hookErr := consumer.afterCommit(ctx, envelope); hookErr != nil {
+						return fmt.Errorf("after-commit hook for Kafka event %q: %w", envelope.EventID, hookErr)
+					}
+				}
+				return nil
+			}
+			if consumer.commitBeforeHandle {
+				if err := commitRecord(); err != nil {
+					return err
+				}
+			}
 			slog.Info("handling Kafka event",
 				"topic", record.Topic,
 				"partition", record.Partition,
@@ -93,6 +129,11 @@ func (consumer *Consumer) Run(ctx context.Context) error {
 				case <-timer.C:
 				}
 			}
+			if consumer.handleEvent != nil {
+				if err := consumer.handleEvent(ctx, envelope, record.Value); err != nil {
+					return fmt.Errorf("handle Kafka event %q: %w", envelope.EventID, err)
+				}
+			}
 			slog.Info("consumed Kafka event",
 				"topic", record.Topic,
 				"partition", record.Partition,
@@ -104,13 +145,11 @@ func (consumer *Consumer) Run(ctx context.Context) error {
 				"occurred_at", envelope.OccurredAt,
 				"payload", envelope.Payload,
 			)
-			commitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			err = consumer.client.CommitRecords(commitCtx, record)
-			cancel()
-			if err != nil {
-				return fmt.Errorf("commit Kafka event at %s[%d] offset %d: %w", record.Topic, record.Partition, record.Offset, err)
+			if !consumer.commitBeforeHandle {
+				if err := commitRecord(); err != nil {
+					return err
+				}
 			}
-			slog.Info("Kafka event offset committed", "topic", record.Topic, "partition", record.Partition, "offset", record.Offset)
 		}
 	}
 }

@@ -242,6 +242,7 @@ Kafka is available as an opt-in local Compose profile. Follow the guided labs in
 - [Level 1 — Task event producer and consumer](docs/kafka-labs/LEVEL_1.md)
 - [Level 2 — Producer delivery, partitioning, ordering, and batching](docs/kafka-labs/LEVEL_2.md)
 - [Level 3 — Consumer groups, offsets, and rebalancing](docs/kafka-labs/LEVEL_3.md)
+- [Level 4 — Delivery semantics and idempotent business effects](docs/kafka-labs/LEVEL_4.md)
 - [Full Go + Kafka learning plan](docs/KAFKA_GO_PRACTICE_PLAN.md)
 
 Start the broker with `docker compose --profile kafka up -d kafka`. The API remains independent of Kafka startup; Kafka publish failures for task-created events are logged for the dual-write exercise.
