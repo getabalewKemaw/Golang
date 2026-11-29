@@ -25,3 +25,7 @@ Thumbs.db
 go.work
 
 .gocache/
+
+# Documentation
+docs/
+
