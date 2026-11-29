@@ -8,11 +8,13 @@ import (
 	"log/slog"
 	"math/rand"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"task-manager/internal/events"
+	"task-manager/pkg/telemetry"
 )
 
 type Consumer struct {
@@ -23,6 +25,8 @@ type Consumer struct {
 	afterCommit        func(context.Context, events.Envelope) error
 	commitBeforeHandle bool
 	retrySettings      *RetrySettings
+	concurrency        int
+	queueCapacity      int
 }
 
 // EventHandler performs the application work for a decoded record. Raw bytes
@@ -39,6 +43,8 @@ type ConsumerSettings struct {
 	AfterCommit        func(context.Context, events.Envelope) error
 	CommitBeforeHandle bool
 	RetrySettings      *RetrySettings
+	Concurrency        int
+	QueueCapacity      int
 }
 
 func NewConsumer(bootstrapServers, topic, groupID string) (*Consumer, error) {
@@ -91,6 +97,15 @@ func NewConsumerWithSettings(settings ConsumerSettings) (*Consumer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka consumer: %w", err)
 	}
+	concurrency := settings.Concurrency
+	if concurrency <= 0 {
+		concurrency = 1
+	}
+	queueCapacity := settings.QueueCapacity
+	if queueCapacity <= 0 {
+		queueCapacity = 100
+	}
+
 	return &Consumer{
 		client:             client,
 		instanceID:         settings.InstanceID,
@@ -99,11 +114,20 @@ func NewConsumerWithSettings(settings ConsumerSettings) (*Consumer, error) {
 		afterCommit:        settings.AfterCommit,
 		commitBeforeHandle: settings.CommitBeforeHandle,
 		retrySettings:      settings.RetrySettings,
+		concurrency:        concurrency,
+		queueCapacity:      queueCapacity,
 	}, nil
 }
 
-// Run polls, handles, and commits each valid event before polling again.
+// Run polls, handles, and commits events. Uses concurrent worker pool if Concurrency > 1.
 func (consumer *Consumer) Run(ctx context.Context) error {
+	if consumer.concurrency <= 1 {
+		return consumer.runSequential(ctx)
+	}
+	return consumer.runConcurrent(ctx)
+}
+
+func (consumer *Consumer) runSequential(ctx context.Context) error {
 	for {
 		fetches := consumer.client.PollFetches(ctx)
 		if ctx.Err() != nil {
@@ -118,6 +142,81 @@ func (consumer *Consumer) Run(ctx context.Context) error {
 					return nil
 				}
 				return err
+			}
+		}
+	}
+}
+
+// runConcurrent uses a bounded channel to distribute records to a worker pool while applying backpressure.
+func (consumer *Consumer) runConcurrent(ctx context.Context) error {
+	jobs := make(chan *kgo.Record, consumer.queueCapacity)
+	errChan := make(chan error, consumer.concurrency)
+	var wg sync.WaitGroup
+
+	for workerID := 1; workerID <= consumer.concurrency; workerID++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case record, ok := <-jobs:
+					if !ok {
+						return
+					}
+					start := time.Now()
+					if err := consumer.processRecord(ctx, record); err != nil {
+						if ctx.Err() == nil {
+							select {
+							case errChan <- err:
+							default:
+							}
+						}
+						return
+					}
+					slog.Debug("concurrent worker processed record",
+						"worker_id", id,
+						"topic", record.Topic,
+						"partition", record.Partition,
+						"offset", record.Offset,
+						"duration_ms", time.Since(start).Milliseconds(),
+					)
+				}
+			}
+		}(workerID)
+	}
+
+	defer func() {
+		close(jobs)
+		wg.Wait()
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-errChan:
+			return err
+		default:
+		}
+
+		fetches := consumer.client.PollFetches(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		fetches.EachError(func(topic string, partition int32, err error) {
+			slog.Error("Kafka fetch failed", "topic", topic, "partition", partition, "error", err)
+		})
+
+		for _, record := range fetches.Records() {
+			// Backpressure: blocks when jobs queue is full, halting PollFetches!
+			select {
+			case <-ctx.Done():
+				return nil
+			case err := <-errChan:
+				return err
+			case jobs <- record:
 			}
 		}
 	}
@@ -163,15 +262,21 @@ func (consumer *Consumer) processRecord(ctx context.Context, record *kgo.Record)
 		}
 	}
 	if consumer.handleEvent != nil {
+		start := time.Now()
 		if err := consumer.handleEvent(ctx, envelope, record, attempt); err != nil {
+			telemetry.KafkaConsumerDurationSeconds.WithLabelValues(record.Topic).Observe(time.Since(start).Seconds())
 			if consumer.retrySettings == nil {
+				telemetry.KafkaConsumerMessagesTotal.WithLabelValues(record.Topic, "error").Inc()
 				return fmt.Errorf("handle Kafka event %q: %w", envelope.EventID, err)
 			}
+			telemetry.KafkaConsumerMessagesTotal.WithLabelValues(record.Topic, "retry").Inc()
 			if routeErr := consumer.routeFailure(ctx, record, envelope, err); routeErr != nil {
 				return routeErr
 			}
 			return consumer.commitRecord(ctx, record, envelope)
 		}
+		telemetry.KafkaConsumerDurationSeconds.WithLabelValues(record.Topic).Observe(time.Since(start).Seconds())
+		telemetry.KafkaConsumerMessagesTotal.WithLabelValues(record.Topic, "success").Inc()
 	}
 	slog.Info("consumed Kafka event", "topic", record.Topic, "partition", record.Partition, "offset", record.Offset, "key", string(record.Key), "event_id", envelope.EventID, "event_type", envelope.EventType)
 	if !consumer.commitBeforeHandle {
@@ -216,6 +321,7 @@ func (consumer *Consumer) routeFailure(ctx context.Context, record *kgo.Record, 
 	if err := consumer.publishDeadLetter(ctx, record, envelope, processingErr, attempt+1); err != nil {
 		return fmt.Errorf("publish event %q to dead-letter topic: %w", envelope.EventID, err)
 	}
+	telemetry.KafkaDLTMessagesTotal.WithLabelValues(settings.DLTTopic, "processing_failure").Inc()
 	slog.Error("Kafka event sent to dead-letter topic", "event_id", envelope.EventID, "attempts", attempt+1, "dlt_topic", settings.DLTTopic, "error", processingErr)
 	return nil
 }

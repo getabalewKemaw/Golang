@@ -34,7 +34,16 @@ func publishLoad(producer *kafka.Producer, options runOptions, results *resultMe
 	var callbacks sync.WaitGroup
 	padding := strings.Repeat("x", options.payloadBytes)
 
+	var ticker *time.Ticker
+	if options.rateLimit > 0 {
+		ticker = time.NewTicker(time.Second / time.Duration(options.rateLimit))
+		defer ticker.Stop()
+	}
+
 	for sequence := 0; sequence < options.count; sequence++ {
+		if ticker != nil {
+			<-ticker.C
+		}
 		record, err := newLoadRecord(options.keyMode, sequence, padding)
 		if err != nil {
 			producer.Close()

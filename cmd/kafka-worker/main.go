@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 	"task-manager/internal/repositories"
 	"task-manager/pkg/database"
 	"task-manager/pkg/kafka"
+	"task-manager/pkg/telemetry"
 )
 
 func main() {
@@ -33,6 +35,9 @@ func run(args []string) error {
 	groupID := flags.String("group-id", appConfig.Kafka.ConsumerGroupID, "Kafka consumer group ID")
 	instanceID := flags.String("instance-id", envOr("KAFKA_WORKER_INSTANCE_ID", "worker-1"), "human-readable identity for this worker process")
 	processingDelay := flags.Duration("processing-delay", 0, "artificial delay per event for offset and shutdown experiments")
+	concurrency := flags.Int("concurrency", 1, "bounded worker goroutines for concurrent processing")
+	queueCapacity := flags.Int("queue-capacity", 100, "bounded queue depth for backpressure between poller and workers")
+	metricsAddr := flags.String("metrics-addr", "", "optional HTTP address to expose Prometheus /metrics (e.g. :2112)")
 	processDBEffects := flags.Bool("process-db-effects", false, "apply the event-ID-deduplicated PostgreSQL learning effect")
 	commitBeforeHandle := flags.Bool("commit-before-handle", false, "unsafe lab mode: commit the Kafka offset before applying the event effect")
 	crashPoint := flags.String("crash-point", "none", "inject a worker failure: none, before-effect, after-effect, or after-offset-commit")
@@ -132,6 +137,8 @@ func run(args []string) error {
 		AfterCommit:        afterCommit,
 		CommitBeforeHandle: *commitBeforeHandle,
 		RetrySettings:      retrySettings,
+		Concurrency:        *concurrency,
+		QueueCapacity:      *queueCapacity,
 	})
 	if err != nil {
 		return fmt.Errorf("initialize Kafka task event consumer: %w", err)
@@ -141,11 +148,30 @@ func run(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if *metricsAddr != "" {
+		go func() {
+			mux := http.NewServeMux()
+			mux.Handle("/metrics", telemetry.MetricsHandler())
+			slog.Info("serving Kafka worker Prometheus metrics", "addr", *metricsAddr)
+			server := &http.Server{Addr: *metricsAddr, Handler: mux}
+			go func() {
+				<-ctx.Done()
+				_ = server.Close()
+			}()
+			if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("metrics HTTP server failed", "error", err)
+			}
+		}()
+	}
+
 	slog.Info("Kafka task event worker started",
 		"bootstrap_servers", appConfig.Kafka.BootstrapServers,
 		"topic", appConfig.Kafka.TaskEventsTopic,
 		"group_id", *groupID,
 		"instance_id", *instanceID,
+		"concurrency", *concurrency,
+		"queue_capacity", *queueCapacity,
+		"processing_delay", *processingDelay,
 		"process_db_effects", *processDBEffects,
 		"commit_before_handle", *commitBeforeHandle,
 		"crash_point", *crashPoint,

@@ -22,6 +22,7 @@ type runOptions struct {
 	batchBytes   int
 	deliveryTTL  time.Duration
 	compression  string
+	rateLimit    int
 	flushTimeout time.Duration
 }
 
@@ -32,6 +33,7 @@ func parseOptions(args []string) (runOptions, error) {
 	flags.StringVar(&options.topic, "topic", "task-events-load", "load-test topic (kept separate from real task events)")
 	flags.IntVar(&options.count, "count", 1000, "number of records to publish")
 	flags.IntVar(&options.payloadBytes, "payload-bytes", 512, "approximate padding bytes per record to show compression behavior")
+	flags.IntVar(&options.rateLimit, "rate-limit", 0, "maximum records to publish per second (0 means unbounded burst)")
 	flags.StringVar(&options.keyMode, "key-mode", "tasks", "record keys: tasks (100 keys), same (one hot key), or none")
 	flags.StringVar(&options.acks, "acks", "all", "ack mode: 0, 1, or all")
 	flags.BoolVar(&options.idempotent, "idempotent", true, "enable idempotent producer retries; requires acks=all")
