@@ -10,6 +10,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"task-manager/internal/events"
+	"task-manager/pkg/telemetry"
 )
 
 type Producer struct {
@@ -154,9 +155,33 @@ func (producer *Producer) PublishTaskCreated(ctx context.Context, envelope event
 			{Key: "schema-version", Value: []byte(fmt.Sprintf("%d", envelope.SchemaVersion))},
 		},
 	}
-	if err := producer.client.ProduceSync(ctx, record).FirstErr(); err != nil {
+	start := time.Now()
+	err = producer.client.ProduceSync(ctx, record).FirstErr()
+	duration := time.Since(start).Seconds()
+	telemetry.KafkaProducerLatencySeconds.WithLabelValues(producer.topic).Observe(duration)
+	if err != nil {
+		telemetry.KafkaProducerMessagesTotal.WithLabelValues(producer.topic, "error").Inc()
 		return fmt.Errorf("publish %s event %s: %w", envelope.EventType, envelope.EventID, err)
 	}
+	telemetry.KafkaProducerMessagesTotal.WithLabelValues(producer.topic, "success").Inc()
+	return nil
+}
+
+// PublishRecord synchronously publishes a complete record, preserving its topic,
+// key, value, and headers from the outbox row.
+func (producer *Producer) PublishRecord(ctx context.Context, record *kgo.Record) error {
+	if record == nil || record.Topic == "" {
+		return errors.New("Kafka record and topic must not be empty")
+	}
+	start := time.Now()
+	err := producer.client.ProduceSync(ctx, record).FirstErr()
+	duration := time.Since(start).Seconds()
+	telemetry.KafkaProducerLatencySeconds.WithLabelValues(record.Topic).Observe(duration)
+	if err != nil {
+		telemetry.KafkaProducerMessagesTotal.WithLabelValues(record.Topic, "error").Inc()
+		return fmt.Errorf("publish outbox event to %s: %w", record.Topic, err)
+	}
+	telemetry.KafkaProducerMessagesTotal.WithLabelValues(record.Topic, "success").Inc()
 	return nil
 }
 
