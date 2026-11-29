@@ -9,9 +9,11 @@ import (
 	"time"
 
 	"task-manager/internal/dto"
+	"task-manager/internal/events"
 	"task-manager/internal/models"
 	"task-manager/internal/repositories"
 	"task-manager/pkg/cache"
+	"task-manager/pkg/database"
 )
 
 var (
@@ -31,11 +33,18 @@ type TaskService interface {
 type taskService struct {
 	taskRepository repositories.TaskRepository
 	cacheService   cache.CacheService
+	transactor     database.Transactor
+	outboxWriter   repositories.TaskEventOutboxWriter
+	eventTopic     string
 }
 
 var _ TaskService = (*taskService)(nil)
 
 func NewTaskService(taskRepository repositories.TaskRepository, cacheService cache.CacheService) TaskService {
+	return newTaskService(taskRepository, cacheService)
+}
+
+func newTaskService(taskRepository repositories.TaskRepository, cacheService cache.CacheService) *taskService {
 	if cacheService == nil {
 		cacheService = cache.NewNoOpCache()
 	}
@@ -43,6 +52,20 @@ func NewTaskService(taskRepository repositories.TaskRepository, cacheService cac
 		taskRepository: taskRepository,
 		cacheService:   cacheService,
 	}
+}
+
+func NewTaskServiceWithOutbox(
+	taskRepository repositories.TaskRepository,
+	cacheService cache.CacheService,
+	transactor database.Transactor,
+	outboxWriter repositories.TaskEventOutboxWriter,
+	eventTopic string,
+) TaskService {
+	service := newTaskService(taskRepository, cacheService)
+	service.transactor = transactor
+	service.outboxWriter = outboxWriter
+	service.eventTopic = eventTopic
+	return service
 }
 
 func (service *taskService) CreateTask(ctx context.Context, userID int64, input dto.CreateTaskDTO) (*models.Task, error) {
@@ -62,7 +85,24 @@ func (service *taskService) CreateTask(ctx context.Context, userID int64, input 
 		Status:      taskStatus,
 	}
 
-	if err := service.taskRepository.Create(ctx, task); err != nil {
+	if service.outboxWriter != nil {
+		if service.transactor == nil || service.eventTopic == "" {
+			return nil, errors.New("task outbox requires a transactor and event topic")
+		}
+		err := service.transactor.WithinTransaction(ctx, func(transactionContext context.Context) error {
+			if err := service.taskRepository.Create(transactionContext, task); err != nil {
+				return fmt.Errorf("create task inside outbox transaction: %w", err)
+			}
+			envelope := events.NewTaskCreated(task)
+			if err := service.outboxWriter.Enqueue(transactionContext, service.eventTopic, []byte(fmt.Sprintf("%d", task.ID)), envelope); err != nil {
+				return fmt.Errorf("enqueue task-created event inside transaction: %w", err)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("service failed to create task and outbox event: %w", err)
+		}
+	} else if err := service.taskRepository.Create(ctx, task); err != nil {
 		return nil, fmt.Errorf("service failed to create task: %w", err)
 	}
 

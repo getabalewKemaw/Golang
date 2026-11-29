@@ -244,6 +244,8 @@ Kafka is available as an opt-in local Compose profile. Follow the guided labs in
 - [Level 3 — Consumer groups, offsets, and rebalancing](docs/kafka-labs/LEVEL_3.md)
 - [Level 4 — Delivery semantics and idempotent business effects](docs/kafka-labs/LEVEL_4.md)
 - [Level 5 — Retries, backoff, poison events, and the dead-letter topic](docs/kafka-labs/LEVEL_5.md)
+- [Level 6 — PostgreSQL transactional outbox](docs/kafka-labs/LEVEL_6.md)
+- [Level 7 — Kafka transactions and consume-transform-produce](docs/kafka-labs/LEVEL_7.md)
 - [Full Go + Kafka learning plan](docs/KAFKA_GO_PRACTICE_PLAN.md)
 
-Start the broker with `docker compose --profile kafka up -d kafka`. The API remains independent of Kafka startup; Kafka publish failures for task-created events are logged for the dual-write exercise.
+Start the broker with `docker compose --profile kafka up -d kafka`. The default direct-publish mode exposes the task/Kafka dual-write gap; enable `KAFKA_OUTBOX_ENABLED=true` to use the Level 6 durable outbox path.

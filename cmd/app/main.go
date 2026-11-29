@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 
 	"task-manager/configs"
+	"task-manager/internal/events"
 	"task-manager/internal/handlers"
 	"task-manager/internal/middleware"
 	"task-manager/internal/repositories"
@@ -71,6 +73,19 @@ func main() {
 	userRepository := repositories.NewPostgresUserRepository(databasePool)
 	tokenRepository := repositories.NewPostgresTokenRepository(databasePool)
 	taskRepository := repositories.NewPostgresTaskRepository(databasePool)
+	outboxEnabled := strings.EqualFold(os.Getenv("KAFKA_OUTBOX_ENABLED"), "true")
+	var taskOutbox *repositories.PostgresTaskEventOutboxRepository
+	if outboxEnabled {
+		if databasePool == nil {
+			slog.Error("KAFKA_OUTBOX_ENABLED requires a PostgreSQL connection")
+			os.Exit(1)
+		}
+		if err := database.CreateTaskEventOutboxTable(databasePool); err != nil {
+			slog.Error("task event outbox schema setup failed", "error", err)
+			os.Exit(1)
+		}
+		taskOutbox = repositories.NewPostgresTaskEventOutboxRepository(databasePool, transactor)
+	}
 
 	authService := services.NewAuthService(
 		userRepository,
@@ -81,7 +96,12 @@ func main() {
 		appConfig.JWTRefreshSecret,
 	)
 	authHandler := handlers.NewAuthHandler(authService)
-	taskService := services.NewTaskService(taskRepository, cacheService)
+	var taskService services.TaskService
+	if outboxEnabled {
+		taskService = services.NewTaskServiceWithOutbox(taskRepository, cacheService, transactor, taskOutbox, appConfig.Kafka.TaskEventsTopic)
+	} else {
+		taskService = services.NewTaskService(taskRepository, cacheService)
+	}
 
 	signalContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -92,9 +112,9 @@ func main() {
 	taskEventPool.Start(context.Background())
 	defer taskEventPool.Stop()
 
-	// Kafka is optional during this learning level: client construction does
-	// not require a running broker, and task persistence still works if publish
-	// fails. The failure is logged so the dual-write gap is visible.
+	// Kafka client construction does not require a live broker. In direct mode,
+	// publish failures expose the dual-write gap; in outbox mode, task changes
+	// and pending events commit together for the separate publisher command.
 	taskEventProducer, err := kafka.NewProducer(appConfig.Kafka.BootstrapServers, appConfig.Kafka.TaskEventsTopic)
 	if err != nil {
 		slog.Error("Kafka task event producer could not be initialized", slog.Any("error", err))
@@ -110,7 +130,11 @@ func main() {
 	tokenCleanupWorker := workers.NewTokenCleanupWorker(tokenRepository, 1*time.Hour)
 	tokenCleanupWorker.Start(signalContext)
 
-	taskHandler := handlers.NewTaskHandler(taskService, taskEventPool, taskEventProducer)
+	var requestEventPublisher events.TaskCreatedPublisher
+	if !outboxEnabled && taskEventProducer != nil {
+		requestEventPublisher = taskEventProducer
+	}
+	taskHandler := handlers.NewTaskHandler(taskService, taskEventPool, requestEventPublisher)
 
 	router := routes.SetupRouter(
 		taskHandler,

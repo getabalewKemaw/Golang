@@ -29,3 +29,34 @@ func CreateKafkaEventTables(databasePool *sql.DB) error {
 	}
 	return nil
 }
+
+// CreateTaskEventOutboxTable creates the transactional outbox used by the API lab.
+func CreateTaskEventOutboxTable(databasePool *sql.DB) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	const schema = `
+	CREATE TABLE IF NOT EXISTS task_event_outbox (
+		id BIGSERIAL PRIMARY KEY,
+		event_id TEXT NOT NULL UNIQUE,
+		topic TEXT NOT NULL,
+		record_key BYTEA NOT NULL,
+		record_value BYTEA NOT NULL,
+		record_headers JSONB NOT NULL DEFAULT '[]'::jsonb,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		available_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		locked_at TIMESTAMPTZ,
+		locked_by TEXT,
+		attempts INT NOT NULL DEFAULT 0,
+		last_error TEXT,
+		published_at TIMESTAMPTZ
+	);
+
+	CREATE INDEX IF NOT EXISTS task_event_outbox_pending_idx
+		ON task_event_outbox (available_at, id)
+		WHERE published_at IS NULL;`
+	if _, err := databasePool.ExecContext(ctx, schema); err != nil {
+		return fmt.Errorf("create task event outbox table: %w", err)
+	}
+	return nil
+}
