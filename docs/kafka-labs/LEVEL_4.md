@@ -32,7 +32,7 @@ The database primary key is the final guard when two copies of the same event ar
 
 ### `pkg/kafka/consumer.go`
 
-- **`EventHandler`** is a function type with inputs `(context.Context, events.Envelope, []byte)` and an `error` result. It receives the decoded contract plus original record bytes so an application handler can use typed fields and still persist the exact input.
+- **`EventHandler`** now has inputs `(context.Context, events.Envelope, *kgo.Record, int)` and an `error` result. Level 4 uses the decoded contract, the full record (including the original value), and attempt number zero. Level 5 uses the attempt number for retries.
 - **`ConsumerSettings.HandleEvent`** optionally supplies that handler. When it is nil, the consumer keeps the Level 3 logging-only behavior.
 - **`ConsumerSettings.AfterCommit`** optionally supplies a callback invoked only after Kafka confirms the offset commit. The lab uses it to inject a failure at that boundary.
 - **`ConsumerSettings.CommitBeforeHandle`** selects an intentionally unsafe mode. When true, the consumer commits the record before invoking its handler. This models at-most-once processing: a failure after the commit can permanently skip the database effect.
@@ -41,7 +41,7 @@ The database primary key is the final guard when two copies of the same event ar
 ### `cmd/kafka-worker/main.go`
 
 - **`run(args []string) error`** parses the group/instance/delay settings from Level 3 plus three Level 4 flags. `-process-db-effects` connects to PostgreSQL, creates the lab tables, constructs the repository, and injects a handler into the consumer. `-commit-before-handle` selects the unsafe offset-first ordering. `-crash-point` chooses one controlled failure boundary. Without `-process-db-effects`, PostgreSQL is not opened and the worker stays logging-only.
-- The injected **handler closure** receives a decoded envelope and raw value. With `-crash-point before-effect`, it returns before calling PostgreSQL. Otherwise it calls `Apply`, logs whether the effect was new or a duplicate, and with `after-effect` returns an error after the PostgreSQL transaction has committed but before Kafka offset commit.
+- The injected **handler closure** receives a decoded envelope, full Kafka record, and attempt number. Level 4 uses the record's value as the bytes to persist and sees attempt zero. With `-crash-point before-effect`, it returns before calling PostgreSQL. Otherwise it calls `Apply`, logs whether the effect was new or a duplicate, and with `after-effect` returns an error after the PostgreSQL transaction has committed but before Kafka offset commit.
 - The injected **after-commit closure** returns an error for `-crash-point after-offset-commit`. It runs after Kafka has confirmed the offset, so restarting the same group should not deliver that record again.
 - **`-commit-before-handle`** moves the Kafka commit before the DB handler. Combine it with `-crash-point before-effect` to demonstrate how the offset can advance while the business effect is absent. This is intentionally unsafe and only for the lab.
 
