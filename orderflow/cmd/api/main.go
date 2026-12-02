@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -10,39 +9,40 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"orderflow/internal/app"
+	"orderflow/internal/config"
 )
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
-	listenAddress := os.Getenv("ORDERFLOW_HTTP_ADDR")
-	if listenAddress == "" {
-		listenAddress = ":8090"
-	}
-
-	router := http.NewServeMux()
-	router.HandleFunc("GET /health", func(responseWriter http.ResponseWriter, request *http.Request) {
-		responseWriter.Header().Set("Content-Type", "application/json")
-		responseWriter.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(responseWriter).Encode(map[string]string{
-			"status":  "ok",
-			"service": "orderflow",
-		})
-	})
-
-	httpServer := &http.Server{
-		Addr:              listenAddress,
-		Handler:           router,
-		ReadHeaderTimeout: 5 * time.Second,
+	cfg, err := config.LoadFromEnv()
+	if err != nil {
+		logger.Error("configuration validation failed", "error", err)
+		os.Exit(1)
 	}
 
 	signalContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 
+	builtApp, err := app.BuildApplication(signalContext, cfg, logger)
+	if err != nil {
+		logger.Error("application wiring failed", "error", err)
+		os.Exit(1)
+	}
+	defer builtApp.Close()
+
+	httpServer := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           builtApp.HTTPHandler,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
 	go func() {
-		logger.Info("orderflow api starting", "addr", listenAddress)
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("http server stopped with error", "error", err)
+		logger.Info("orderflow api starting", "addr", cfg.HTTPAddr)
+		if serveErr := httpServer.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			logger.Error("http server stopped with error", "error", serveErr)
 			stopSignals()
 		}
 	}()
@@ -53,8 +53,8 @@ func main() {
 	shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelShutdown()
 
-	if err := httpServer.Shutdown(shutdownContext); err != nil {
-		logger.Error("graceful shutdown failed", "error", err)
+	if shutdownErr := httpServer.Shutdown(shutdownContext); shutdownErr != nil {
+		logger.Error("graceful shutdown failed", "error", shutdownErr)
 		os.Exit(1)
 	}
 
